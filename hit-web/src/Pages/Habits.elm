@@ -1,19 +1,19 @@
-
 module Pages.Habits exposing (Model, Msg, page)
 
 import Api
 import Api.Goals
 import Api.Habits
+import Dict
 import Effect exposing (Effect)
 import Html exposing (Html, button, div, h2, h3, input, label, option, p, select, text)
-import Html.Attributes exposing (class, placeholder, type_, value)
-import Html.Events exposing (onClick, onInput)
+import Html.Attributes exposing (checked, class, name, placeholder, type_, value)
+import Html.Events exposing (onCheck, onClick, onInput)
+import Http
 import Json.Encode as Encode
 import Layouts
 import Page exposing (Page)
 import Route exposing (Route)
 import Shared
-import Http
 import View exposing (View)
 
 
@@ -26,6 +26,7 @@ type alias Model =
     , description : String
     , selectedGoalId : String
     , message : String
+    , statuses : Dict.Dict String String
     }
 
 
@@ -52,6 +53,7 @@ init shared _ =
             , description = ""
             , selectedGoalId = ""
             , message = ""
+            , statuses = Dict.empty
             }
     in
     case shared.token of
@@ -80,6 +82,7 @@ init shared _ =
 type Msg
     = HabitsResponse (Result Http.Error (List Api.Habits.Habit))
     | GoalsResponse (Result Http.Error (List Api.Goals.Goal))
+    | HabitLogsResponse String (Result Http.Error (List Api.Habits.HabitLog))
     | NameChanged String
     | DescriptionChanged String
     | GoalSelected String
@@ -87,16 +90,66 @@ type Msg
     | SelectWeekly
     | CreateHabit
     | HabitCreated (Result Http.Error Api.Habits.Habit)
+    | StatusChanged String String
+    | StatusSaved String String (Result Http.Error Api.Habits.HabitLog)
+    | NoOp
 
 
 update : Msg -> Model -> ( Model, Effect Msg )
 update msg model =
     case msg of
         HabitsResponse (Ok habits) ->
-            ( { model | habits = Api.Success habits }, Effect.none )
+            case model.token of
+                Just token ->
+                    ( { model | habits = Api.Success habits }
+                    , Effect.batch
+                        (List.map
+                            (\habit ->
+                                Effect.sendCmd
+                                    (Api.Habits.listHabitLogs
+                                        { token = token
+                                        , habitId = habit.id
+                                        , onResponse = HabitLogsResponse habit.id
+                                        }
+                                    )
+                            )
+                            habits
+                        )
+                    )
+
+                Nothing ->
+                    ( { model | habits = Api.Success habits }, Effect.none )
 
         HabitsResponse (Err error) ->
             ( { model | habits = Api.Failure error }, Effect.none )
+
+        HabitLogsResponse habitId (Ok logs) ->
+            case logs of
+                latestLog :: _ ->
+                    ( { model
+                        | statuses = Dict.insert habitId latestLog.status model.statuses
+                      }
+                    , Effect.none
+                    )
+
+                [] ->
+                    ( { model
+                        | statuses =
+                            if Dict.member habitId model.statuses then
+                                model.statuses
+
+                            else
+                                Dict.insert habitId "pending" model.statuses
+                      }
+                    , Effect.none
+                    )
+
+        HabitLogsResponse _ (Err error) ->
+            ( { model
+                | message = "Could not load habit status: " ++ Api.errorToString error
+              }
+            , Effect.none
+            )
 
         GoalsResponse (Ok goals) ->
             ( { model | goals = Api.Success goals }, Effect.none )
@@ -142,6 +195,7 @@ update msg model =
                                 , description =
                                     if String.isEmpty (String.trim model.description) then
                                         Nothing
+
                                     else
                                         Just (String.trim model.description)
                                 , sort = Encode.int 0
@@ -149,6 +203,7 @@ update msg model =
                                 , deadline =
                                     if model.interval == "daily" then
                                         Encode.list Encode.int [ 9, 17 ]
+
                                     else
                                         Encode.object
                                             [ ( "monday", Encode.list Encode.int [ 9, 17 ] )
@@ -196,6 +251,44 @@ update msg model =
             , Effect.none
             )
 
+        StatusChanged habitId newStatus ->
+            case model.token of
+                Just token ->
+                    ( { model | message = "Saving status..." }
+                    , Effect.sendCmd
+                        (Api.Habits.createHabitLog
+                            { token = token
+                            , habitId = habitId
+                            , status = newStatus
+                            , notes = Nothing
+                            , onResponse = StatusSaved habitId newStatus
+                            }
+                        )
+                    )
+
+                Nothing ->
+                    ( { model | message = "Please log in before changing a habit status." }
+                    , Effect.none
+                    )
+
+        StatusSaved habitId newStatus (Ok _) ->
+            ( { model
+                | statuses = Dict.insert habitId newStatus model.statuses
+                , message = "Habit status saved successfully!"
+              }
+            , Effect.none
+            )
+
+        StatusSaved _ _ (Err error) ->
+            ( { model
+                | message = "Could not save habit status: " ++ Api.errorToString error
+              }
+            , Effect.none
+            )
+
+        NoOp ->
+            ( model, Effect.none )
+
 
 subscriptions : Model -> Sub Msg
 subscriptions _ =
@@ -208,12 +301,12 @@ view model =
     , body =
         [ div [ class "habits-page" ]
             [ h2 [] [ text "My Habits" ]
-
             , div [ class "habit-tabs" ]
                 [ button [ type_ "button", onClick SelectDaily ]
                     [ text
                         (if model.interval == "daily" then
                             "✓ Daily"
+
                          else
                             "Daily"
                         )
@@ -222,14 +315,13 @@ view model =
                     [ text
                         (if model.interval == "weekly" then
                             "✓ Weekly"
+
                          else
                             "Weekly"
                         )
                     ]
                 ]
-
             , h3 [] [ text "Create a habit" ]
-
             , div []
                 [ label [] [ text "Habit name" ]
                 , input
@@ -240,7 +332,6 @@ view model =
                     ]
                     []
                 ]
-
             , div []
                 [ label [] [ text "Description" ]
                 , input
@@ -251,7 +342,6 @@ view model =
                     ]
                     []
                 ]
-
             , div []
                 [ label [] [ text "Link to a goal" ]
                 , case model.goals of
@@ -276,14 +366,10 @@ view model =
                                     goals
                             )
                 ]
-
             , button [ type_ "button", onClick CreateHabit ]
                 [ text "Save Habit" ]
-
             , p [] [ text model.message ]
-
             , h3 [] [ text "Your habits" ]
-
             , case model.habits of
                 Api.Loading ->
                     p [] [ text "Loading habits..." ]
@@ -291,32 +377,73 @@ view model =
                 Api.Failure error ->
                     p [] [ text ("Could not load habits: " ++ Api.errorToString error) ]
 
-                Api.Success habits ->
-                    if List.isEmpty habits then
+                Api.Success allHabits ->
+                    let
+                        visibleHabits =
+                            List.filter
+                                (\habit -> habit.interval == model.interval)
+                                allHabits
+                    in
+                    if List.isEmpty visibleHabits then
                         p [] [ text "No habits found. Create your first habit above." ]
+
                     else
                         div [ class "habit-list" ]
                             (List.map
                                 (\habit ->
+                                    let
+                                        currentStatus =
+                                            Dict.get habit.id model.statuses
+                                                |> Maybe.withDefault "pending"
+                                    in
                                     div [ class "habit-item" ]
                                         [ h3 [] [ text habit.name ]
                                         , p []
-                                            [ text
-                                                ("Type: "
-                                                    ++ habit.interval
-                                                )
-                                            ]
+                                            [ text ("Type: " ++ habit.interval) ]
                                         , p []
-                                            [ text
-                                                (Maybe.withDefault "" habit.description)
-                                            ]
+                                            [ text (Maybe.withDefault "" habit.description) ]
                                         , p []
-                                            [ text
-                                                ("Rate: " ++ habit.rate)
+                                            [ text ("Rate: " ++ habit.rate) ]
+                                        , div [ class "habit-status" ]
+                                            [ p [] [ text "Status:" ]
+                                            , label []
+                                                [ input
+                                                    [ type_ "radio"
+                                                    , name ("habit-status-" ++ habit.id)
+                                                    , checked (currentStatus == "completed")
+                                                    , onCheck
+                                                        (\selected ->
+                                                            if selected then
+                                                                StatusChanged habit.id "completed"
+
+                                                            else
+                                                                NoOp
+                                                        )
+                                                    ]
+                                                    []
+                                                , text " Completed"
+                                                ]
+                                            , label []
+                                                [ input
+                                                    [ type_ "radio"
+                                                    , name ("habit-status-" ++ habit.id)
+                                                    , checked (currentStatus == "pending")
+                                                    , onCheck
+                                                        (\selected ->
+                                                            if selected then
+                                                                StatusChanged habit.id "pending"
+
+                                                            else
+                                                                NoOp
+                                                        )
+                                                    ]
+                                                    []
+                                                , text " Pending"
+                                                ]
                                             ]
                                         ]
                                 )
-                                habits
+                                visibleHabits
                             )
             ]
         ]
