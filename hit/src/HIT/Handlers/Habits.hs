@@ -88,8 +88,8 @@ createHabitLogHandler
 createHabitLogHandler conn user habitIdText (CreateHabitLogRequest logStatus logNotes) = do
   hid <- parseHabitId habitIdText
 
-  unless (logStatus == "completed" || logStatus == "skipped") $
-    throwError err400 {errBody = LBS.pack "Status must be completed or skipped"}
+  unless (logStatus == "completed" || logStatus == "pending" || logStatus == "skipped") $
+    throwError err400 {errBody = LBS.pack "Status must be completed ,  pending or skipped"}
 
   result <- liftIO $
     createHabitLog conn (User.id user) hid logStatus logNotes
