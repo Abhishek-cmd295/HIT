@@ -5,6 +5,7 @@
 module HIT.DB.Notifications
   ( createNotification,
     listNotifications,
+    updateNotificationStatus,
   )
 where
 
@@ -80,3 +81,58 @@ listNotifications conn uid =
         n <- all_ (notifications hitDb)
         guard_ (notificationUserId n ==. val_ uid)
         pure n
+
+
+updateNotificationStatus
+  :: Connection
+  -> Text
+  -> UUID
+  -> Text
+  -> IO (Maybe (NotificationT Identity))
+updateNotificationStatus conn uid nid newStatus = do
+  existing <-
+    runBeamPostgres conn $
+      runSelectReturningOne $
+        select $ do
+          n <- all_ (notifications hitDb)
+          guard_
+            ( notificationId n ==. val_ nid
+                &&. notificationUserId n ==. val_ uid
+            )
+          pure n
+
+  case existing of
+    Nothing -> pure Nothing
+
+    Just _ -> do
+      now <- getCurrentTime
+
+      let newSentAt =
+            if newStatus == "sent"
+              then Just now
+              else Nothing
+
+      runBeamPostgres conn $
+        runUpdate $
+          update
+            (notifications hitDb)
+            (\n ->
+                mconcat
+                  [ notificationStatus n <-. val_ newStatus,
+                    notificationSentAt n <-. val_ newSentAt
+                  ]
+            )
+            (\n ->
+                notificationId n ==. val_ nid
+                  &&. notificationUserId n ==. val_ uid
+            )
+
+      runBeamPostgres conn $
+        runSelectReturningOne $
+          select $ do
+            n <- all_ (notifications hitDb)
+            guard_
+              ( notificationId n ==. val_ nid
+                  &&. notificationUserId n ==. val_ uid
+              )
+            pure n
