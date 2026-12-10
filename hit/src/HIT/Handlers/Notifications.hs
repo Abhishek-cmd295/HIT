@@ -6,6 +6,7 @@ module HIT.Handlers.Notifications
   )
 where
 
+import Control.Monad (unless)
 import Control.Monad.IO.Class (liftIO)
 import Data.Functor.Identity (Identity)
 import Data.Text (Text)
@@ -22,10 +23,11 @@ notificationsServer :: Connection -> User -> Server NotificationsApi
 notificationsServer conn user =
   listHandler
     :<|> createHandler
+    :<|> updateStatusHandler
   where
     uid =
-        case user of
-          User.User userId _ _ _ _ _ -> userId
+      case user of
+        User.User userId _ _ _ _ _ -> userId
 
     listHandler = do
       records <- liftIO (listNotifications conn uid)
@@ -57,6 +59,34 @@ notificationsServer conn user =
         Nothing ->
           throwError
             (err400 {errBody = "Habit does not belong to this user"})
+        Just record ->
+          pure (toResponse record)
+
+    updateStatusHandler notificationIdText request = do
+      notificationId <- case UUID.fromText notificationIdText of
+        Nothing ->
+          throwError (err400 {errBody = "Invalid notification ID"})
+        Just nid ->
+          pure nid
+
+      let UpdateNotificationStatusRequest newStatus_ = request
+
+      unless (newStatus_ == "pending" || newStatus_ == "sent") $
+        throwError
+          (err400 {errBody = "Status must be pending or sent"})
+
+      result <-
+        liftIO $
+          updateNotificationStatus
+            conn
+            uid
+            notificationId
+            newStatus_
+
+      case result of
+        Nothing ->
+          throwError
+            (err404 {errBody = "Notification not found"})
         Just record ->
           pure (toResponse record)
 
