@@ -38,7 +38,19 @@ data NotificationResponse = NotificationResponse
 instance FromJSON NotificationResponse
 instance ToJSON NotificationResponse
 
+data UpdateNotificationStatusRequest = UpdateNotificationStatusRequest
+  { newStatus :: Text
+  }
+  deriving (Show, Eq, Generic)
+
+instance FromJSON UpdateNotificationStatusRequest
+instance ToJSON UpdateNotificationStatusRequest
+
 type NotificationsApi =
   Get '[JSON] [NotificationResponse]
     :<|> ReqBody '[JSON] CreateNotificationRequest
       :> Post '[JSON] NotificationResponse
+    :<|> "status"
+      :> Capture "notificationId" Text
+      :> ReqBody '[JSON] UpdateNotificationStatusRequest
+      :> Put '[JSON] NotificationResponse
