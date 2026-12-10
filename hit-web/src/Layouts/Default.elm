@@ -84,7 +84,7 @@ view shared route { toContentMsg, content } =
             case shared.user of
                 Just user ->
                     { title = "HIT"
-                    , left = [ navLink "Goals" "/goals", navLink "Habits" "/habits" ]
+                    , left = [ navLink "Goals" "/goals", navLink "Habits" "/habits", navLink "Notifications" "/notifications" ]
                     , right = [ navLink user.id "/profile", navAction "Logout" Logout ]
                     }
 
