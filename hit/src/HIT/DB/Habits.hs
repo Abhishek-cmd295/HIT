@@ -22,7 +22,7 @@ import Data.List.NonEmpty (NonEmpty)
 import Data.List.NonEmpty qualified as NE
 import Data.Proxy (Proxy (..))
 import Data.Text (Text)
-import Data.Time (getCurrentTime)
+import Data.Time (UTCTime (..), addDays, getCurrentTime, utctDay)
 import Data.UUID (UUID)
 import Database.Beam
 import Database.Beam.Postgres (runBeamPostgres)
@@ -171,6 +171,8 @@ listHabitGoals conn uid hid =
 
 -- Habit activity log helpers
 
+
+
 createHabitLog
   :: Connection
   -> Text
@@ -182,22 +184,70 @@ createHabitLog conn uid hid logStatus logNotes = do
   dailyHabit <- getHabit @'Daily conn uid hid
   weeklyHabit <- getHabit @'Weekly conn uid hid
 
-  if maybe True (const False) dailyHabit
-    && maybe True (const False) weeklyHabit
+  if dailyHabit == Nothing && weeklyHabit == Nothing
     then pure Nothing
     else do
       now <- getCurrentTime
-      logId <- UUIDv4.nextRandom
 
-      let logEntry =
-            HabitLog logId uid hid now logStatus logNotes now
+      -- Find all existing records for this user and habit.
+      existingLogs <-
+        runBeamPostgres conn $
+          runSelectReturningList $
+            select $ do
+              logEntry <- all_ (habitLogs hitDb)
+              guard_
+                ( habitLogUserId logEntry ==. val_ uid
+                    &&. habitLogHabitId logEntry ==. val_ hid
+                )
+              pure logEntry
 
-      runBeamPostgres conn $
-        runInsert $
-          insert (habitLogs hitDb) $
-            insertValues [logEntry]
+      -- Update the latest record, or insert a new one.
+      case sortOn (Down . habitLogCompletedAt) existingLogs of
+        existingLog : _ -> do
+          let existingId = habitLogId existingLog
 
-      pure (Just logEntry)
+          runBeamPostgres conn $
+            runUpdate $
+              update
+                (habitLogs hitDb)
+                (\logEntry ->
+                    mconcat
+                      [ habitLogCompletedAt logEntry <-. val_ now,
+                        habitLogStatus logEntry <-. val_ logStatus,
+                        habitLogNotes logEntry <-. val_ logNotes
+                      ]
+                )
+                (\logEntry ->
+                    habitLogId logEntry ==. val_ existingId
+                      &&. habitLogUserId logEntry ==. val_ uid
+                      &&. habitLogHabitId logEntry ==. val_ hid
+                )
+
+          pure
+            ( Just
+                ( HabitLog
+                    existingId
+                    uid
+                    hid
+                    now
+                    logStatus
+                    logNotes
+                    (habitLogCreatedAt existingLog)
+                )
+            )
+
+        [] -> do
+          logId <- UUIDv4.nextRandom
+
+          let logEntry =
+                HabitLog logId uid hid now logStatus logNotes now
+
+          runBeamPostgres conn $
+            runInsert $
+              insert (habitLogs hitDb) $
+                insertValues [logEntry]
+
+          pure (Just logEntry)
 
 
 listHabitLogs
